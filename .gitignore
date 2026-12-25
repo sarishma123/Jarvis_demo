@@ -2,3 +2,6 @@
 __pycache__/
 *.py[cod]
 *.mp3
+.env
+jarvis.log
+memory.json.tmp

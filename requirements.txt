@@ -1,5 +1,7 @@
 SpeechRecognition
 edge-tts
-pygame-ce
+playsound
 PyAudio
-#py-audio
+customtkinter
+Pillow
+audioop-lts
