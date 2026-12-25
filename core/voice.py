@@ -1,0 +1,182 @@
+"""Voice engine: VAD-based listening, wake-word detection, interruptible TTS."""
+
+from __future__ import annotations
+
+import asyncio
+import audioop
+import os
+import tempfile
+import threading
+import wave
+from collections import deque
+
+import edge_tts
+import pyaudio
+import speech_recognition as sr
+from playsound import playsound
+
+from .config import JarvisConfig
+
+CHUNK = 1024
+FORMAT = pyaudio.paInt16
+CHANNELS = 1
+RATE = 16000
+
+SPEECH_CHUNKS_TO_START = 3     # consecutive loud chunks to start recording
+SILENCE_CHUNKS_TO_END = 4      # consecutive quiet chunks to treat as pause
+
+
+class VoiceEngine:
+    def __init__(self, config: JarvisConfig) -> None:
+        self.config = config
+        self._recognizer = sr.Recognizer()
+        self._recognizer.energy_threshold = config.energy_threshold
+        self._recognizer.dynamic_energy_threshold = False
+        self._recognizer.pause_threshold = config.pause_threshold
+
+        self.interrupt_event = threading.Event()
+        self._speak_thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ #
+    # TTS
+    # ------------------------------------------------------------------ #
+    def speak(self, text: str) -> None:
+        if not text or self.interrupt_event.is_set():
+            self.interrupt_event.clear()
+            return
+        with self._lock:
+            self._speak_thread = threading.Thread(
+                target=self._speak_thread_fn, args=(text,), daemon=True
+            )
+            self._speak_thread.start()
+
+    def stop(self) -> None:
+        """Abort any in-progress utterance (barge-in support)."""
+        self.interrupt_event.set()
+
+    def _speak_thread_fn(self, text: str) -> None:
+        filename = None
+        try:
+            if self.interrupt_event.is_set():
+                return
+            filename = self._synthesize(text)
+            if self.interrupt_event.is_set():
+                return
+            playsound(filename)
+        finally:
+            if filename and os.path.exists(filename):
+                try:
+                    os.remove(filename)
+                except OSError:
+                    pass
+            self.interrupt_event.clear()
+
+    def _synthesize(self, text: str) -> str:
+        fd, filename = tempfile.mkstemp(suffix=".mp3")
+        os.close(fd)
+
+        async def _generate() -> None:
+            communicate = edge_tts.Communicate(
+                text=text,
+                voice=self.config.tts_voice,
+                rate=self.config.tts_rate,
+            )
+            await communicate.save(filename)
+
+        asyncio.run(_generate())
+        return filename
+
+    # ------------------------------------------------------------------ #
+    # STT / VAD
+    # ------------------------------------------------------------------ #
+    def _rms(self, frame: bytes) -> int:
+        return audioop.rms(frame, 2)
+
+    def _open_stream(self):
+        audio = pyaudio.PyAudio()
+        stream = audio.open(
+            format=FORMAT,
+            channels=CHANNELS,
+            rate=RATE,
+            input=True,
+            frames_per_buffer=CHUNK,
+        )
+        return audio, stream
+
+    def _record_utterance(self) -> bytes | None:
+        """Record a single utterance using energy VAD. Returns raw PCM or None."""
+        audio, stream = self._open_stream()
+        frames: list[bytes] = []
+        silent_chunks = 0
+        speech_chunks = 0
+        started = False
+        max_chunks = int(self.config.phrase_timeout * RATE / CHUNK)
+
+        try:
+            for _ in range(max_chunks):
+                if self.interrupt_event.is_set():
+                    return None
+                try:
+                    frame = stream.read(CHUNK, exception_on_overflow=False)
+                except OSError:
+                    break
+                energy = self._rms(frame)
+                is_loud = energy > self.config.energy_threshold
+
+                if not started:
+                    if is_loud:
+                        speech_chunks += 1
+                        if speech_chunks >= SPEECH_CHUNKS_TO_START:
+                            started = True
+                            frames.extend([frame])
+                    else:
+                        speech_chunks = 0
+                else:
+                    frames.append(frame)
+                    if is_loud:
+                        silent_chunks = 0
+                    else:
+                        silent_chunks += 1
+                        if silent_chunks >= SILENCE_CHUNKS_TO_END:
+                            break
+        finally:
+            try:
+                stream.stop_stream()
+                stream.close()
+            except OSError:
+                pass
+            audio.terminate()
+
+        if not frames:
+            return None
+        return b"".join(frames)
+
+    def _transcribe(self, pcm: bytes) -> str:
+        audio_data = sr.AudioData(pcm, RATE, 2)
+        try:
+            text = self._recognizer.recognize_google(
+                audio_data, language=self.config.stt_language
+            )
+            return str(text).lower()
+        except sr.UnknownValueError:
+            return ""
+        except sr.RequestError:
+            return ""
+
+    def listen_wake_word(self) -> bool:
+        """Block until the configured wake word is detected."""
+        while True:
+            pcm = self._record_utterance()
+            if pcm is None:
+                continue
+            text = self._transcribe(pcm)
+            if text and self.config.wake_word in text:
+                return True
+
+    def listen_command(self) -> str:
+        """Record and transcribe a single command utterance."""
+        pcm = self._record_utterance()
+        if pcm is None:
+            return ""
+        return self._transcribe(pcm)
