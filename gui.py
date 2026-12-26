@@ -253,15 +253,15 @@ class DARVISGUI(ctk.CTk):
         if not self._closing:
             self.status.configure(text=f"●  {text.upper()}", text_color=color)
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, result_status: str | None = None) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
         self.mic_button.configure(state=state)
         self.send_button.configure(state=state)
         self.message_entry.configure(state=state)
         self.clear_button.configure(state=state)
-        if not busy:
-            self._set_status("Ready")
+        if not busy and not self._closing:
+            self._set_status(result_status or "Ready", "#ef7d7d" if result_status else ACCENT)
 
     def _dispatch(self, command: str | None = None, use_microphone: bool = False) -> None:
         if self._busy or self._closing:
@@ -277,6 +277,7 @@ class DARVISGUI(ctk.CTk):
     def _run_request(
         self, command: str | None, use_microphone: bool, should_speak: bool
     ) -> None:
+        result_status = None
         try:
             if use_microphone:
                 self.after(0, self._set_status, "Listening", ACCENT)
@@ -299,15 +300,15 @@ class DARVISGUI(ctk.CTk):
                 self.after(1200, self._on_close)
         except Exception as exc:
             logger.exception("Voice assistant request failed")
+            result_status = "Something went wrong"
             self.after(
                 0,
                 self._append_message,
                 self.config.assistant_name,
                 f"That request failed: {exc}",
             )
-            self.after(0, self._set_status, "Something went wrong", "#ef7d7d")
         finally:
-            self.after(0, self._set_busy, False)
+            self.after(0, self._set_busy, False, result_status)
 
     def _on_mic(self) -> None:
         self._dispatch(use_microphone=True)

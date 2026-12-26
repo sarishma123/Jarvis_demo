@@ -24,6 +24,7 @@ class JarvisAgent:
 
         self._running = False
         self._active = False  # True after wake word detected
+        self._stop_event = threading.Event()
 
         # UI callbacks (set by GUI/CLI)
         self.on_listening: Optional[Callable[[str], None]] = None
@@ -38,6 +39,7 @@ class JarvisAgent:
     # ------------------------------------------------------------------ #
     def run(self) -> None:
         self._running = True
+        self._stop_event.clear()
         self._emit("listening", f"Say '{self.config.wake_word}' to wake me up.")
 
         greeting = f"Hello {self.config.user_name}. I am {self.config.assistant_name}."
@@ -46,7 +48,7 @@ class JarvisAgent:
         while self._running:
             if not self._active:
                 self._emit("listening", f"Waiting for wake word '{self.config.wake_word}'...")
-                command = self.voice.listen_wake_word()
+                command = self.voice.listen_wake_word(self._stop_event)
                 if not self._running:
                     break
                 self._active = True
@@ -55,7 +57,7 @@ class JarvisAgent:
                     self._speak("Yes?")
                     continue
             else:
-                command = self.voice.listen_command()
+                command = self.voice.listen_command(self._stop_event)
             if not command:
                 self._speak("I didn't catch that. Say it again, or say the wake word to reset.")
                 self._active = False
@@ -77,6 +79,7 @@ class JarvisAgent:
 
     def stop(self) -> None:
         self._running = False
+        self._stop_event.set()
         self.voice.stop()
 
     # ------------------------------------------------------------------ #
