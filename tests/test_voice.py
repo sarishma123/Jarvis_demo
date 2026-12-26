@@ -4,8 +4,10 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import speech_recognition as sr
+
 from core.config import JarvisConfig
-from core.voice import VoiceEngine
+from core.voice import SpeechServiceError, VoiceEngine
 
 
 class VoiceEngineTests(unittest.TestCase):
@@ -32,6 +34,15 @@ class VoiceEngineTests(unittest.TestCase):
 
         self.assertEqual(command, "")
         record.assert_not_called()
+
+    def test_transcription_service_failure_is_not_reported_as_silence(self) -> None:
+        with patch.object(
+            self.voice._recognizer,
+            "recognize_google",
+            side_effect=sr.RequestError("network unavailable"),
+        ):
+            with self.assertRaisesRegex(SpeechServiceError, "internet connection"):
+                self.voice._transcribe(b"\x00\x00")
 
 
 if __name__ == "__main__":
