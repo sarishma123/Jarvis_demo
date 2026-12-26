@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import signal
 import sys
 import threading
@@ -11,7 +12,9 @@ from .brain import AgentBrain
 from .config import JarvisConfig
 from .memory import ConversationMemory
 from .tools import build_registry
-from .voice import VoiceEngine
+from .voice import SpeechServiceError, VoiceEngine
+
+logger = logging.getLogger(__name__)
 
 
 class JarvisAgent:
@@ -46,18 +49,22 @@ class JarvisAgent:
         self._speak(greeting)
 
         while self._running:
-            if not self._active:
-                self._emit("listening", f"Waiting for wake word '{self.config.wake_word}'...")
-                command = self.voice.listen_wake_word(self._stop_event)
-                if not self._running:
-                    break
-                self._active = True
-                if not command:
-                    self._emit("listening", "I'm listening.")
-                    self._speak("Yes?")
-                    continue
-            else:
-                command = self.voice.listen_command(self._stop_event)
+            try:
+                if not self._active:
+                    self._emit("listening", f"Waiting for wake word '{self.config.wake_word}'...")
+                    command = self.voice.listen_wake_word(self._stop_event)
+                    if not self._running:
+                        break
+                    self._active = True
+                    if not command:
+                        self._emit("listening", "I'm listening.")
+                        self._speak("Yes?")
+                        continue
+                else:
+                    command = self.voice.listen_command(self._stop_event)
+            except SpeechServiceError as exc:
+                self._emit("listening", str(exc))
+                continue
             if not command:
                 self._speak("I didn't catch that. Say it again, or say the wake word to reset.")
                 self._active = False
@@ -90,6 +97,8 @@ class JarvisAgent:
         self.voice.speak(text)
         if self.voice._speak_thread:
             self.voice._speak_thread.join()
+        if self.voice.speech_error:
+            self._emit("listening", self.voice.speech_error)
 
     def _emit(self, event: str, text: str) -> None:
         cb = {
@@ -101,8 +110,8 @@ class JarvisAgent:
         if cb:
             try:
                 cb(text)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:
+                logger.exception("Agent event callback failed: %s", event)
         print(f"[{event}] {text}")
 
     def _handle_sigint(self, signum, frame) -> None:  # noqa: ARG002

@@ -309,6 +309,8 @@ class DARVISGUI(ctk.CTk):
                 speech_thread = self.agent.voice._speak_thread
                 if speech_thread:
                     speech_thread.join()
+                if self.agent.voice.speech_error:
+                    result_status = "Speech output unavailable"
             if should_exit:
                 self._post(1200, self._on_close)
         except Exception as exc:
