@@ -50,6 +50,31 @@ class AgentBrainTests(unittest.TestCase):
         self.assertIn("name", schema["function"])
         self.assertIn("parameters", schema["function"])
 
+    def test_llm_tool_call_is_sent_with_its_result(self) -> None:
+        tool_call = {
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": "get_time", "arguments": "{}"},
+        }
+        self.config.llm_enabled = True
+        self.config.llm_base_url = "https://example.invalid/v1"
+
+        with patch.object(
+            self.brain,
+            "_chat_completion",
+            side_effect=[
+                {"content": None, "tool_calls": [tool_call]},
+                {"content": "The time is 3 PM.", "tool_calls": None},
+            ],
+        ) as chat_completion:
+            response, should_exit = self.brain.think("What time is it?")
+
+        self.assertEqual((response, should_exit), ("The time is 3 PM.", False))
+        follow_up = chat_completion.call_args_list[1].args[0]["messages"]
+        self.assertEqual(follow_up[-2]["role"], "assistant")
+        self.assertEqual(follow_up[-2]["tool_calls"], [tool_call])
+        self.assertEqual(follow_up[-1]["role"], "tool")
+
     def test_fallback_remembers_and_recalls_a_fact(self) -> None:
         saved, _ = self.brain.think("Remember that my favorite color is blue")
         recalled, _ = self.brain.think("What is my favorite color?")
@@ -61,8 +86,11 @@ class AgentBrainTests(unittest.TestCase):
         self.config.llm_enabled = True
         self.config.llm_base_url = "https://example.invalid/v1"
 
-        with patch.object(self.brain, "_think_llm", side_effect=RuntimeError("offline")):
-            response, should_exit = self.brain.think("What time is it?")
+        with self.assertLogs("core.brain", level="ERROR"):
+            with patch.object(
+                self.brain, "_think_llm", side_effect=RuntimeError("offline")
+            ):
+                response, should_exit = self.brain.think("What time is it?")
 
         self.assertIn("couldn't reach", response)
         self.assertFalse(should_exit)

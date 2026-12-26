@@ -253,6 +253,14 @@ class DARVISGUI(ctk.CTk):
         if not self._closing:
             self.status.configure(text=f"●  {text.upper()}", text_color=color)
 
+    def _post(self, delay_ms: int, callback, *args) -> None:
+        if self._closing:
+            return
+        try:
+            self.after(delay_ms, callback, *args)
+        except RuntimeError:
+            logger.debug("Skipped a UI update after the window closed")
+
     def _set_busy(self, busy: bool, result_status: str | None = None) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
@@ -280,35 +288,40 @@ class DARVISGUI(ctk.CTk):
         result_status = None
         try:
             if use_microphone:
-                self.after(0, self._set_status, "Listening", ACCENT)
+                self._post(0, self._set_status, "Listening", ACCENT)
                 command = self.agent.voice.listen_command()
             if not command:
-                self.after(0, self._append_message, self.config.assistant_name, "I didn't catch that. Please try again.")
+                self._post(
+                    0,
+                    self._append_message,
+                    self.config.assistant_name,
+                    "I didn't catch that. Please try again.",
+                )
                 return
 
-            self.after(0, self._append_message, self.config.user_name, command)
-            self.after(0, self._set_status, "Thinking", "#f4c96b")
+            self._post(0, self._append_message, self.config.user_name, command)
+            self._post(0, self._set_status, "Thinking", "#f4c96b")
             response, should_exit = self.agent.brain.think(command)
-            self.after(0, self._append_message, self.config.assistant_name, response)
+            self._post(0, self._append_message, self.config.assistant_name, response)
             if should_speak:
-                self.after(0, self._set_status, "Speaking", ACCENT)
+                self._post(0, self._set_status, "Speaking", ACCENT)
                 self.agent.voice.speak(response)
                 speech_thread = self.agent.voice._speak_thread
                 if speech_thread:
                     speech_thread.join()
             if should_exit:
-                self.after(1200, self._on_close)
+                self._post(1200, self._on_close)
         except Exception as exc:
             logger.exception("Voice assistant request failed")
             result_status = "Something went wrong"
-            self.after(
+            self._post(
                 0,
                 self._append_message,
                 self.config.assistant_name,
                 f"That request failed: {exc}",
             )
         finally:
-            self.after(0, self._set_busy, False, result_status)
+            self._post(0, self._set_busy, False, result_status)
 
     def _on_mic(self) -> None:
         self._dispatch(use_microphone=True)
