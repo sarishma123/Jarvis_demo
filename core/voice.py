@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import audioop
+import logging
 import os
 import re
 import tempfile
@@ -26,6 +27,12 @@ RATE = 16000
 SPEECH_CHUNKS_TO_START = 3     # consecutive loud chunks to start recording
 SILENCE_CHUNKS_TO_END = 4      # consecutive quiet chunks to treat as pause
 
+logger = logging.getLogger(__name__)
+
+
+class SpeechServiceError(RuntimeError):
+    """Raised when the configured speech-recognition service is unavailable."""
+
 
 class VoiceEngine:
     def __init__(self, config: JarvisConfig) -> None:
@@ -38,6 +45,11 @@ class VoiceEngine:
         self.interrupt_event = threading.Event()
         self._speak_thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._speech_error: str | None = None
+
+    @property
+    def speech_error(self) -> str | None:
+        return self._speech_error
 
     # ------------------------------------------------------------------ #
     # TTS
@@ -47,6 +59,7 @@ class VoiceEngine:
             self.interrupt_event.clear()
             return
         with self._lock:
+            self._speech_error = None
             self._speak_thread = threading.Thread(
                 target=self._speak_thread_fn, args=(text,), daemon=True
             )
@@ -65,6 +78,9 @@ class VoiceEngine:
             if self.interrupt_event.is_set():
                 return
             playsound(filename)
+        except Exception:
+            logger.exception("Speech synthesis or playback failed")
+            self._speech_error = "Speech output is unavailable."
         finally:
             if filename and os.path.exists(filename):
                 try:
@@ -166,8 +182,10 @@ class VoiceEngine:
             return str(text).lower()
         except sr.UnknownValueError:
             return ""
-        except sr.RequestError:
-            return ""
+        except sr.RequestError as exc:
+            raise SpeechServiceError(
+                "Speech recognition is unavailable. Check your internet connection."
+            ) from exc
 
     def listen_wake_word(
         self, stop_event: threading.Event | None = None
