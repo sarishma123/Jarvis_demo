@@ -26,6 +26,8 @@ class AgentBrainTests(unittest.TestCase):
     def test_llm_request_includes_latest_user_turn_once(self) -> None:
         self.memory.add_turn("user", "Earlier question")
         self.memory.add_turn("assistant", "Earlier answer")
+        self.config.llm_enabled = True
+        self.config.llm_base_url = "https://example.invalid/v1"
 
         with patch.object(
             self.brain,
