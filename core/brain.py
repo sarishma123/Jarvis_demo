@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-import urllib.error
 import urllib.request
 from typing import Any
 
 from .memory import ConversationMemory
 from .tools import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class AgentBrain:
@@ -18,13 +20,14 @@ class AgentBrain:
         self.memory = memory
         self.registry = registry
         self._system_prompt = (
-            f"You are {config.assistant_name}, a professional voice assistant for {config.user_name}. "
-            "Speak naturally and concisely, optimized for text-to-speech. "
-            "Prefer short sentences. Avoid markdown, emojis, bullet points, and special characters. "
-            "Use the available tools when the user asks for time, date, opening apps/websites, "
-            "searching, calculations, or remembering/recalling facts. "
-            "If you cannot help with a tool, say so plainly. "
-            "When the user says goodbye or wants to exit, call the exit tool."
+            f"You are {config.assistant_name}, a capable, warm, and discreet voice assistant "
+            f"for {config.user_name}. Sound like a thoughtful person, not a command menu. "
+            "Use conversation history to understand short follow-ups. Keep spoken replies concise "
+            "and natural; do not use markdown, emojis, lists, or stage directions. Ask one clear "
+            "question when important information is missing. Use tools for actions and factual "
+            "lookups, and never claim an action succeeded unless its tool confirms it. "
+            "When the user asks you to remember a fact, use the memory tool. "
+            "When the user clearly says goodbye or asks to exit, call the exit tool."
         )
 
     # ------------------------------------------------------------------ #
@@ -35,16 +38,19 @@ class AgentBrain:
         if self.config.llm_enabled and self.config.llm_base_url:
             try:
                 return self._think_llm(command)
-            except Exception:  # noqa: BLE001
-                # fall through to deterministic fallback on any LLM failure
-                pass
+            except Exception:
+                logger.exception("Language model request failed")
+                return (
+                    "I couldn't reach the language service just now. Please check the "
+                    "connection and try again.",
+                    False,
+                )
         return self._think_fallback(command)
 
     # ------------------------------------------------------------------ #
     # LLM path (OpenAI-compatible chat/completions via urllib)
     # ------------------------------------------------------------------ #
     def _think_llm(self, command: str) -> tuple[str, bool]:
-        self.memory.add_turn("user", command)
         messages: list[dict[str, Any]] = [{"role": "system", "content": self._system_prompt}]
         messages.extend(self.memory.get_history())
         messages.append({"role": "user", "content": command})
@@ -63,6 +69,11 @@ class AgentBrain:
 
         # Handle a single tool-call turn, then synthesize final answer.
         if reply.get("tool_calls"):
+            messages.append({
+                "role": "assistant",
+                "content": None,
+                "tool_calls": reply["tool_calls"],
+            })
             for call in reply["tool_calls"]:
                 name = call.get("function", {}).get("name", "")
                 raw_args = call.get("function", {}).get("arguments", "{}")
@@ -70,11 +81,13 @@ class AgentBrain:
                     args = json.loads(raw_args)
                 except json.JSONDecodeError:
                     args = {}
+                if not isinstance(args, dict):
+                    args = {}
                 result = self.registry.call(name, args)
                 if result == "__EXIT__":
+                    self.memory.add_turn("user", command)
                     self.memory.add_turn("assistant", "Goodbye.")
                     return "Goodbye.", True
-                messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
             final = self._chat_completion({
                 "model": self.config.llm_model,
@@ -87,6 +100,7 @@ class AgentBrain:
             text = reply.get("content", "") or "I'm not sure how to respond to that."
 
         text = self._strip_markers(text)
+        self.memory.add_turn("user", command)
         self.memory.add_turn("assistant", text)
         return text, False
 
@@ -118,7 +132,13 @@ class AgentBrain:
             self.memory.add_turn("assistant", "Goodbye.")
             return "Goodbye.", True
 
-        if "time" in text:
+        recalled = re.search(
+            r"\b(?:what|who)\s+(?:is|are)\s+(?:my\s+)?(.+)", text
+        )
+        if recalled and any(word in text for word in ("my ", "remember", "recall")):
+            key = recalled.group(1).strip(" .?!")
+            response = self.registry.call("get_fact", {"key": key})
+        elif "time" in text:
             result = self.registry.call("get_time", {})
             response = f"The current time is {result}."
         elif "date" in text or "today" in text:
@@ -135,12 +155,19 @@ class AgentBrain:
         elif "search" in text or "look up" in text:
             query = re.sub(r"\b(search|look up|for)\b", "", text).strip(" .?!")
             response = self.registry.call("web_search", {"query": query or command})
-        elif "remember" in text:
-            response = "Tell me what you'd like me to remember, and I'll store it."
-        elif "what" in text and ("remember" in text or "recall" in text):
-            m = re.search(r"(?:remember|recall)\s+(?:that\s+)?(\w+)", text)
-            key = m.group(1) if m else ""
-            response = self.registry.call("get_fact", {"key": key}) if key else "Which fact would you like me to recall?"
+        elif re.search(r"\b(remember|save)\b", text):
+            match = re.search(
+                r"\b(?:remember|save)(?:\s+that)?\s+(?:my\s+)?(.+?)\s+"
+                r"(?:is|was|=)\s+(.+)",
+                text,
+            )
+            if match:
+                key, value = match.groups()
+                response = self.registry.call(
+                    "set_fact", {"key": key.strip(), "value": value.strip(" .?!")}
+                )
+            else:
+                response = "What would you like me to remember?"
         elif any(w in text for w in ("calculate", "what is", "plus", "minus", "times")):
             m = re.search(r"([0-9\s\+\-\*\/\(\)\.]+)", command)
             response = self.registry.call("calculate", {"expression": m.group(1)}) if m else "Say the calculation you want me to do."
