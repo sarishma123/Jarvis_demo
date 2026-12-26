@@ -46,16 +46,16 @@ class JarvisAgent:
         while self._running:
             if not self._active:
                 self._emit("listening", f"Waiting for wake word '{self.config.wake_word}'...")
-                self.voice.listen_wake_word()
+                command = self.voice.listen_wake_word()
                 if not self._running:
                     break
                 self._active = True
-                self._emit("listening", "I'm listening.")
-                self._speak("Yes?")
-                continue
-
-            self.voice.stop()
-            command = self.voice.listen_command()
+                if not command:
+                    self._emit("listening", "I'm listening.")
+                    self._speak("Yes?")
+                    continue
+            else:
+                command = self.voice.listen_command()
             if not command:
                 self._speak("I didn't catch that. Say it again, or say the wake word to reset.")
                 self._active = False
@@ -71,8 +71,7 @@ class JarvisAgent:
                 break
 
             self._speak(response)
-            self._active = False
-            self._emit("listening", f"Say '{self.config.wake_word}' to wake me up.")
+            self._emit("listening", "I'm listening for your next question.")
 
         self._emit("listening", "Goodbye.")
 

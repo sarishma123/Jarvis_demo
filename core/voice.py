@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import audioop
 import os
+import re
 import tempfile
 import threading
 import wave
@@ -104,7 +105,9 @@ class VoiceEngine:
         )
         return audio, stream
 
-    def _record_utterance(self) -> bytes | None:
+    def _record_utterance(
+        self, stop_event: threading.Event | None = None
+    ) -> bytes | None:
         """Record a single utterance using energy VAD. Returns raw PCM or None."""
         audio, stream = self._open_stream()
         frames: list[bytes] = []
@@ -115,7 +118,9 @@ class VoiceEngine:
 
         try:
             for _ in range(max_chunks):
-                if self.interrupt_event.is_set():
+                if self.interrupt_event.is_set() or (
+                    stop_event is not None and stop_event.is_set()
+                ):
                     return None
                 try:
                     frame = stream.read(CHUNK, exception_on_overflow=False)
@@ -164,19 +169,23 @@ class VoiceEngine:
         except sr.RequestError:
             return ""
 
-    def listen_wake_word(self) -> bool:
-        """Block until the configured wake word is detected."""
-        while True:
-            pcm = self._record_utterance()
+    def listen_wake_word(
+        self, stop_event: threading.Event | None = None
+    ) -> str:
+        """Wait for the wake word and return any command spoken after it."""
+        while stop_event is None or not stop_event.is_set():
+            pcm = self._record_utterance(stop_event)
             if pcm is None:
                 continue
             text = self._transcribe(pcm)
-            if text and self.config.wake_word in text:
-                return True
+            match = re.search(re.escape(self.config.wake_word), text) if text else None
+            if match:
+                return text[match.end():].strip(" ,.!?")
+        return ""
 
-    def listen_command(self) -> str:
+    def listen_command(self, stop_event: threading.Event | None = None) -> str:
         """Record and transcribe a single command utterance."""
-        pcm = self._record_utterance()
+        pcm = self._record_utterance(stop_event)
         if pcm is None:
             return ""
         return self._transcribe(pcm)
