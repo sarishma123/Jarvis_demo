@@ -11,6 +11,7 @@ import math
 import os
 import platform
 import re
+import subprocess
 import webbrowser
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -41,9 +42,12 @@ class ToolRegistry:
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [
             {
-                "name": t.name,
-                "description": t.description,
-                "parameters": t.parameters,
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                },
             }
             for t in self.list_tools()
         ]
@@ -163,19 +167,26 @@ class ToolRegistry:
     def _open_url(self, url: str) -> str:
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
-        webbrowser.open(url)
-        return f"Opening {url}."
+        if webbrowser.open(url):
+            return f"Opening {url}."
+        return f"I couldn't open {url}."
 
     def _open_app(self, name: str) -> str:
         mapping = {
-            "chrome": "start chrome",
-            "calculator": "calc",
-            "notepad": "notepad",
-            "vscode": "code",
-            "visual studio code": "code",
+            "chrome": ["chrome"],
+            "calculator": ["calc"],
+            "notepad": ["notepad"],
+            "vscode": ["code"],
+            "visual studio code": ["code"],
         }
-        cmd = mapping.get(name.strip().lower(), f"start {name}")
-        os.system(cmd)
+        normalized = name.strip().lower()
+        command = mapping.get(normalized)
+        if command is None:
+            return "I can open Chrome, Calculator, Notepad, or Visual Studio Code."
+        try:
+            subprocess.Popen(command)
+        except OSError:
+            return f"I couldn't open {name}. Check that it is installed."
         return f"Opening {name}."
 
     def _web_search(self, query: str) -> str:
